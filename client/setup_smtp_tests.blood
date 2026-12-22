@@ -1,0 +1,88 @@
+namespace crypt
+
+/// A submission server that has already upgraded to TLS: it answers EHLO, a PLAIN sign-in and
+/// QUIT, and is reached only through STARTTLS. A connection with TLS from the first byte
+/// times out, as it does on port 465 of iCloud's server.
+priv layer StarttlsOnly(): provider.MailWire {
+    let last: std.sync.Shared<std.sync.Mutex<str>> = std.sync.Shared.new_mutex<str>("")
+    fn open(host: str, port: u16, timeout_ms: u64) -> u64 fails { provider.WireFault } { fail .Timeout }
+    fn open_smtp_starttls(host: str, port: u16, timeout_ms: u64) -> u64 fails { provider.WireFault } {
+        if host != "smtp.mail.me.com" || port != 587 { fail .Invalid }
+        1
+    }
+    fn write(conn: u64, bytes: [u8], timeout_ms: u64) fails { provider.WireFault } {
+        let line = provider.safe_text(bytes, 160)
+        std.sync.Shared.with_mutex<str, ()>(last, |mut l: str| { l = line.clone() })
+    }
+    fn read(conn: u64, max: u64, timeout_ms: u64) -> Vec<u8> fails { provider.WireFault } {
+        let line = std.sync.Shared.with_mutex<str, str>(last, |mut l: str| -> str { l.clone() })
+        std.text.to_bytes(if line.starts_with("EHLO") { "250-smtp.mail.me.com\r\n250 AUTH LOGIN PLAIN\r\n" }
+            else if line.starts_with("AUTH PLAIN") { "235 2.7.0 Accepted\r\n" }
+            else { "221 2.0.0 Bye\r\n" })
+    }
+    fn close(conn: u64) {}
+}
+
+test "sending through a STARTTLS server on 587 is offered, checked and remembered" {
+    let address = "mira@icloud.com"
+    // The catalog's own answer for iCloud fills the form, and its app password advice holds.
+    let s = Shell {}
+    s.setup.open = true
+    s.setup.smtp = true
+    s.setup.step = .Server
+    s.setup.address.set(address)
+    s.setup.guide = setup_guide(address, true)
+    s.setup.port.set("465")
+    s.setup.user.set(address)
+    s.setup.asked = address.clone()
+    provide { std.sys.Host, sqlite.SqliteSys, NativeKeychain, StarttlsOnly } {
+        let db = sqlite.Db.open_memory()?
+        defer { sqlite.Db.close(move db) ?? () }
+        post.init(mut db)?
+        let id = login_account("imap", "imap.mail.me.com", 993, address, address)
+        let _ = post.account_put(mut db, post.Remote {
+            account: id.clone(), kind: .Imap, address: address.clone(),
+            imap: post.Endpoint { host: "imap.mail.me.com", port: 993, user: address.clone() },
+        }, wall_ms())?
+
+        let answer = field(field(json_value(setup_recall(mut db, id, true)), "ok"), "DiscoveredAccount")
+        setup_looked(mut s, address, setup_found(answer, address, true))
+        assert s.setup.host.value == "smtp.mail.me.com" && s.setup.port.value == "587"
+        assert setup_method(s.setup) is .AppPassword
+        setup_submit_server(mut s)
+        assert s.setup.step is .Asking && s.setup.problem == ""
+
+        let logins: Vec<SignIn> = [SignIn {
+            window_ticket: 1, kind: "imap", account: id.clone(), address: address.clone(), username: address.clone(),
+            secret: "reading", smtp_oauth: false, smtp_secret: "", smtp_username: "", oauth: false,
+            host: "imap.mail.me.com", port: 993, smtp_host: "", smtp_port: 465,
+            send: false, write: true, folder: "INBOX",
+        }]
+        let entry = SetupEntry { ticket: 2, rejoin: id.clone(), smtp: true, address: address.clone(),
+            host: "smtp.mail.me.com", port: 465, username: address.clone() }
+        entry.secret.bytes.push_bytes(b"sending")
+        // TLS from the first byte is still what every other port gets.
+        assert setup_smtp(mut db, mut logins, "", mut entry) == "{\"err\":\"Offline\"}"
+        assert !logins[0].send
+        entry.port = 587
+        entry.secret.bytes.push_bytes(b"sending")
+        assert word(json_value(setup_smtp(mut db, mut logins, "", mut entry)), "sending") == id
+        assert logins[0].send && logins[0].smtp_port == 587
+
+        let .Some(kept) = post.account_remote(mut db, id)? else { assert false; return }
+        assert kept.smtp.security is .StartTls && kept.smtp.port == 587
+        // Signing in again finds the saved server, with the security it was saved with.
+        let again = field(field(json_value(setup_recall(mut db, id, true)), "ok"), "DiscoveredAccount")
+        let .Some(saved) = setup_found(again, address, true) else { assert false; return }
+        assert saved.saved && saved.port == 587
+    }
+}
+
+test "sending refuses ports without TLS, and reading still refuses STARTTLS" {
+    assert sending_port(465) && sending_port(587)
+    assert !sending_port(0) && !sending_port(25) && !sending_port(143)
+    let answer = json_value("{\"discovery\":{\"imap\":[{\"host\":\"imap.example.com\",\"port\":587,\"security\":\"Starttls\"}],\"smtp\":[{\"host\":\"a.example.com\",\"port\":2525,\"security\":\"Starttls\"},{\"host\":\"b.example.com\",\"port\":587,\"security\":\"Implicit\"},{\"host\":\"c.example.com\",\"port\":465,\"security\":\"Implicit\"}]}}")
+    assert setup_found(answer, "mira@example.com", false) is .None
+    let .Some(found) = setup_found(answer, "mira@example.com", true) else { assert false; return }
+    assert found.host == "c.example.com" && found.port == 465
+}

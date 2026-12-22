@@ -36,8 +36,8 @@ fn setup_wire_user(username: std.json.Value, address: str) -> str {
 }
 
 /// Reads the value under an answer's "DiscoveredAccount" for the lookup of `address`: the
-/// first of its first eight IMAP servers that takes TLS from the first byte, on a name the
-/// transport can verify and a port that is one. `None` when the answer is for another
+/// first of its first eight servers that takes TLS from the first byte, or for sending STARTTLS
+/// on 587, on a name the transport can verify and a port that is one. `None` when the answer is for another
 /// address or offers no such server; an answer of any other shape is `None` too.
 pub fn setup_found(data: std.json.Value, address: str, smtp: bool) -> Option<SetupFound> {
     let discovery = field(data, "discovery")
@@ -48,13 +48,15 @@ pub fn setup_found(data: std.json.Value, address: str, smtp: bool) -> Option<Set
     for i in 0..length(servers) {
         if i >= 8 { break }
         let entry = wire_at(servers, i)
-        if wire_string(field(entry, "security")) != "Implicit" { continue }
+        let security = wire_string(field(entry, "security"))
+        if security != "Implicit" && !(smtp && security == "Starttls") { continue }
         let .Some(host) = provider.wire_host(wire_string(field(entry, "host"))) else { continue }
         if !(field(entry, "port") is .Number { .. }) { continue }
         let port = wire_num(entry, "port")
         if port == 0 || port > 65535 || port == 143 { continue }
         let user = setup_wire_user(field(entry, "username"), address)
-        if smtp && !sending_port(port.to_u16()) { continue }
+        if smtp && (!sending_port(port.to_u16()) ||
+            (security == "Starttls") != (sending_security(port.to_u16()) is .StartTls)) { continue }
         return .Some(SetupFound { host, port: port.to_u16(), user, saved: wire_flag(data, "saved") })
     }
     .None

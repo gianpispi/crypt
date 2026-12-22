@@ -65,7 +65,8 @@ pub fn wire_error(fault: WireFault) -> ProviderError {
 }
 
 /// Where a server listens. The transport is implicit TLS only: IMAPS (993), SMTPS submission
-/// (465), HTTPS (443). A STARTTLS port (143, 587) cannot be used.
+/// (465), HTTPS (443). The one exception is SMTP submission with STARTTLS (587), opened with
+/// `wire_open_smtp_starttls`. IMAP with STARTTLS (143) cannot be used.
 @derive(Eq, Show, Clone)
 pub struct MailServer {
     /// The DNS host name the caller trusts. It is resolved, sent as the TLS server name and

@@ -65,7 +65,7 @@ pub struct SetupEntry {
     smtp: bool = false
     address: str = ""
     /// A DNS name as the transport takes it (`provider.wire_host`), dialed with TLS from the
-    /// first byte on `port`.
+    /// first byte on `port`, or for sending as `sending_security` says.
     host: str = ""
     port: u16 = 993
     username: str = ""
@@ -261,7 +261,13 @@ fn setup_sending(mut s: Shell, account: str) {
     s.focus_next = fid_setup(.Host)
 }
 
-fn sending_port(p: u16) -> bool { p != 0 && p != 25 && p != 143 && p != 587 }
+fn sending_port(p: u16) -> bool { p != 0 && p != 25 && p != 143 }
+
+/// How the outgoing connection on `port` is secured: 587 upgrades with STARTTLS before
+/// anything is signed in to, and every other port is TLS from the first byte.
+fn sending_security(port: u16) -> post.Security {
+    if port == provider.MS_SMTP_PORT { .StartTls } else { .Tls }
+}
 
 fn setup_submit_address(mut s: Shell) {
     let address = std.text.trim(s.setup.address.value)
@@ -307,7 +313,7 @@ fn setup_submit_server(mut s: Shell) {
         return
     }
     if s.setup.smtp && !sending_port(setup_port(s.setup.port.value) ?? 0) {
-        setup_say(mut s, "Use the port for SMTP with TLS, usually 465.", .Port)
+        setup_say(mut s, "Use the port for SMTP with TLS, usually 465 or 587.", .Port)
         return
     }
     let port_why = setup_port_problem(s.setup.port.value)
